@@ -1,25 +1,14 @@
+mod cli;
 mod error;
+
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::Parser;
+use cli::{Args, Commands};
 use error::Error;
 use std::fs;
 use std::path::PathBuf;
 
 const DEFAULT_CRED_PATH: &str = "/tmp/vpn-wrapper/openvpn.auth";
-
-#[derive(Parser)]
-struct Args {
-    #[command(subcommand)]
-    command: Commands,
-}
-
-#[derive(Subcommand)]
-enum Commands {
-    Auth { path: Option<PathBuf> },
-    Connect,
-    Stop,
-    Status,
-}
 
 struct Credentials {
     username: String,
@@ -43,8 +32,8 @@ fn main() -> Result<()> {
     match args.command {
         Commands::Auth { path } => {
             let creds = auth(path)?;
-            println!("authenticated as {}:{}", creds.username, creds.password);
-            let _ = save_creds(&creds);
+            println!("authenticated as {}", creds.username);
+            save_creds(&creds)?;
         }
         Commands::Connect => println!("connect"),
         Commands::Stop => println!("stop"),
@@ -69,6 +58,10 @@ fn load_creds(path: PathBuf) -> Result<Credentials, Error> {
 }
 
 fn save_creds(credentials: &Credentials) -> Result<(), Error> {
+    let path = std::path::Path::new(DEFAULT_CRED_PATH);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let contents = format!("{}\n{}\n", credentials.username, credentials.password);
     fs::write(DEFAULT_CRED_PATH, contents)?;
     Ok(())
