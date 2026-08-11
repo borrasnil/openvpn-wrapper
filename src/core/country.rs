@@ -21,7 +21,7 @@ impl SecureCountry {
     }
 
     /// All countries, useful for iteration (e.g. building a selection menu).
-    pub const ALL: &Vec<SecureCountry> = vec![
+    pub const ALL: &[SecureCountry; 3] = &[
         SecureCountry::Iceland,
         SecureCountry::Switzerland,
         SecureCountry::Sweden,
@@ -356,7 +356,7 @@ impl Country {
     }
 
     /// All countries, useful for iteration (e.g. building a selection menu).
-    pub const ALL: &Vec<Country> = vec![
+    pub const ALL: &[Country; 148] = &[
         Country::Afghanistan,
         Country::Albania,
         Country::Algeria,
