@@ -1,6 +1,7 @@
-use crate::DEFAULT_CRED_PATH;
+use crate::default_cred_path;
 use crate::error::Error;
 use std::fs;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 pub struct Credentials {
@@ -26,26 +27,28 @@ impl Credentials {
 }
 
 pub fn auth(path: Option<PathBuf>) -> Result<Credentials, Error> {
-    let credentials: Result<Credentials, Error> = match path {
-        Some(p) => load_creds(p),
-        None => load_creds(PathBuf::from(DEFAULT_CRED_PATH)),
+    let path = match path {
+        Some(path) => path,
+        None => default_cred_path().ok_or(Error::ConfigDirUnavailable)?,
     };
-    credentials
+
+    Credentials::from_path(path)
 }
 
 pub fn save_creds(credentials: &Credentials) -> Result<(), Error> {
-    let path = std::path::Path::new(DEFAULT_CRED_PATH);
+    let path = default_cred_path().ok_or(Error::ConfigDirUnavailable)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+
     let contents = format!("{}\n{}\n", credentials.username, credentials.password);
-    fs::write(DEFAULT_CRED_PATH, contents)?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)?;
+    std::io::Write::write_all(&mut file, contents.as_bytes())?;
+
     Ok(())
-}
-
-fn load_creds(path: PathBuf) -> Result<Credentials, Error> {
-    let path = PathBuf::from(path);
-    let credentials: Credentials = Credentials::from_path(path)?;
-
-    Ok(credentials)
 }

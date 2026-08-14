@@ -44,9 +44,9 @@ impl ConfigFile {
         let stem = stem.replace('.', "-");
         let parts: Vec<_> = stem.split('-').collect();
 
-        let route: SecureCountry = parts[0].parse()?;
-        let country: Country = parts[1].parse()?;
-        let protocol: Protocol = parts[4].parse()?;
+        let route: SecureCountry = parts.first().ok_or(Error::InvalidConfigFile)?.parse()?;
+        let country: Country = parts.get(1).ok_or(Error::InvalidConfigFile)?.parse()?;
+        let protocol: Protocol = parts.get(4).ok_or(Error::InvalidConfigFile)?.parse()?;
 
         Ok(Self {
             path,
@@ -71,11 +71,18 @@ pub fn load_configs(path: PathBuf) -> Result<Vec<ConfigFile>, Error> {
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .collect();
 
-    // Build condfig struct from paths
+    // Build config structs from paths, skipping files that don't parse
+    // (e.g. non-secure-core configs or malformed filenames).
     let configs: Vec<ConfigFile> = paths
         .into_iter()
-        .map(ConfigFile::from_path)
-        .collect::<Result<_, _>>()?;
+        .filter_map(|path| match ConfigFile::from_path(path) {
+            Ok(config) => Some(config),
+            Err(err) => {
+                eprintln!("skipping invalid config: {err}");
+                None
+            }
+        })
+        .collect();
 
     Ok(configs)
 }

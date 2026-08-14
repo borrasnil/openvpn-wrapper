@@ -1,10 +1,7 @@
 use anyhow::Result;
 use clap::Parser;
-use std::path::PathBuf;
-use vpn::DEFAULT_CRED_PATH;
 use vpn::cli::{Args, Commands};
 use vpn::core::auth::{auth, save_creds};
-use vpn::core::config::ConfigFile;
 use vpn::core::connect::connect;
 
 fn main() -> Result<()> {
@@ -16,8 +13,7 @@ fn main() -> Result<()> {
             save_creds(&creds)?;
         }
         Commands::Connect => {
-            println!("connect");
-            let config: ConfigFile = connect(PathBuf::from(DEFAULT_CRED_PATH));
+            let config = connect()?;
             println!("Country: {}", config.country);
             println!("Route: {}", config.route);
             println!("Protocol: {:?}", config.protocol);

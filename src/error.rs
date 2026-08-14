@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use thiserror::Error;
 
 #[allow(dead_code)]
@@ -13,11 +13,17 @@ pub enum Error {
     #[error("Invalid auth file")]
     InvalidAuthFile,
 
-    #[error("Unkown country")]
+    #[error("Unknown country")]
     UnknownCountry,
 
     #[error("Invalid config file")]
     InvalidConfigFile,
+
+    #[error("No configuration directory found")]
+    ConfigDirUnavailable,
+
+    #[error("No valid config files found")]
+    NoConfigsFound,
 
     #[error("Invalid protocol")]
     InvalidProtocol,
