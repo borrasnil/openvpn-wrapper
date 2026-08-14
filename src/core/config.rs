@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+#[derive(Clone, Debug)]
 pub enum Protocol {
     TCP,
     UDP,
@@ -21,11 +22,12 @@ impl FromStr for Protocol {
     }
 }
 
+#[derive(Clone)]
 pub struct ConfigFile {
-    path: PathBuf,
-    country: Country,
-    route: SecureCountry,
-    protocol: Protocol,
+    pub path: PathBuf,
+    pub country: Country,
+    pub route: SecureCountry,
+    pub protocol: Protocol,
 }
 
 impl ConfigFile {
@@ -55,7 +57,7 @@ impl ConfigFile {
     }
 }
 
-fn load_configs(path: PathBuf) -> Result<Vec<ConfigFile>, Error> {
+pub fn load_configs(path: PathBuf) -> Result<Vec<ConfigFile>, Error> {
     // read path directory and find all configurations stored there
     // check if path is a directory
     if !path.is_dir() {

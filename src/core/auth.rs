@@ -1,23 +1,27 @@
+use crate::DEFAULT_CRED_PATH;
 use crate::error::Error;
 use std::fs;
 use std::path::PathBuf;
 
-const DEFAULT_CRED_PATH: &str = "/tmp/vpn-wrapper/openvpn.auth";
-
 pub struct Credentials {
+    pub path: PathBuf,
     pub username: String,
     pub password: String,
 }
 
 impl Credentials {
     pub fn from_path(path: PathBuf) -> Result<Credentials, Error> {
-        let contents = fs::read_to_string(path)?;
+        let contents = fs::read_to_string(path.clone())?;
         let mut lines = contents.lines();
 
         let username = lines.next().ok_or(Error::InvalidAuthFile)?.to_string();
         let password = lines.next().ok_or(Error::InvalidAuthFile)?.to_string();
 
-        Ok(Credentials { username, password })
+        Ok(Credentials {
+            path,
+            username,
+            password,
+        })
     }
 }
 
