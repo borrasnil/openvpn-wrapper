@@ -3,6 +3,7 @@ use clap::Parser;
 use vpn::cli::{Args, Commands};
 use vpn::core::auth::{auth, save_creds};
 use vpn::core::connect::connect;
+use vpn::core::stop::stop;
 
 fn main() -> Result<()> {
     let args = Args::parse();
@@ -14,11 +15,16 @@ fn main() -> Result<()> {
         }
         Commands::Connect => {
             let config = connect()?;
-            println!("Country: {}", config.country);
-            println!("Route: {}", config.route);
+            let country = config.country;
+            let route = config.route;
+            println!("Country: {:?}", country);
+            println!("Route: {:?}", route);
             println!("Protocol: {:?}", config.protocol);
         }
-        Commands::Stop => println!("stop"),
+        Commands::Stop => {
+            stop();
+            println!("stop")
+        }
         Commands::Status => println!("status"),
     }
     Ok(())
