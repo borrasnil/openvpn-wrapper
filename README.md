@@ -1,5 +1,7 @@
 # VPN Wrapper
 
+# WIP
+
 This application acts as a wrapper around Proton VPN openvpn files, dinamically downloading configurations and randomizing the VPN proxy + some other options.
 The program has three connection modes:
 - Fastest   :   Connects to the fastest proxy
@@ -20,7 +22,7 @@ cargo install --path .
 ## Usage
 ```bash
 vpn-wrapper auth <path>
-vpn-wrapper connect <fastest | country | secure> --protocol (udp/tcp)
+vpn-wrapper connect
 vpn-wrapper stop
 vpn-wrapper status
 ```
