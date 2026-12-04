@@ -1,31 +1,45 @@
-use anyhow::Result;
-use clap::Parser;
-use vpn::cli::{Args, Commands};
-use vpn::core::auth::{auth, save_creds};
-use vpn::core::connect::connect;
-use vpn::core::stop::stop;
+use clap::{Parser, Subcommand};
 
-fn main() -> Result<()> {
-    let args = Args::parse();
-    match args.command {
-        Commands::Auth { path } => {
-            let creds = auth(path)?;
-            println!("authenticated as {}", creds.username);
-            save_creds(&creds)?;
+#[derive(Debug, Subcommand)]
+enum Commands {
+        // The difference between connect and start is that
+        // connect can take a config path, start uses the 
+        // default or last config file provided by the user.
+	Auth,
+	Connect {
+                #[arg(short, long)]
+                path: String
+        },
+	Start,
+        Stop,
+        Status,
+}
+
+#[derive(Debug, Parser)]
+#[command(name = "vpn", version, about = "A simple openvpn config file wrapper")]
+struct Cli {
+	#[command(subcommand)]
+	command: Commands,
+}
+
+fn main() {
+        let args = Cli::parse();
+
+        match args.command {
+                Commands::Auth => {
+                        println!("Auth");
+                }
+                Commands::Connect { path } => {
+                        println!("Connect: {}", path);
+                }
+                Commands::Start => {
+                        println!("Start");
+                }
+                Commands::Stop => {
+                        println!("Stop");
+                }
+                Commands::Status => {
+                        println!("Status");
+                }
         }
-        Commands::Connect => {
-            let config = connect()?;
-            let country = config.country;
-            let route = config.route;
-            println!("Country: {:?}", country);
-            println!("Route: {:?}", route);
-            println!("Protocol: {:?}", config.protocol);
-        }
-        Commands::Stop => {
-            stop();
-            println!("stop")
-        }
-        Commands::Status => println!("status"),
-    }
-    Ok(())
 }
