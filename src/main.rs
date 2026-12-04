@@ -1,4 +1,9 @@
+mod error;
+
+use error::Error;
 use clap::{Parser, Subcommand};
+use std::sync::LazyLock;
+use std::path::PathBuf;
 
 #[derive(Debug, Subcommand)]
 enum Commands {
@@ -7,7 +12,6 @@ enum Commands {
         // default or last config file provided by the user.
 	Auth,
 	Connect {
-                #[arg(short, long)]
                 path: String
         },
 	Start,
@@ -16,10 +20,34 @@ enum Commands {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "vpn", version, about = "A simple openvpn config file wrapper")]
+#[command(name = "vpn", version, about = "A openvpn config file wrapper")]
 struct Cli {
 	#[command(subcommand)]
 	command: Commands,
+}
+
+struct App {
+        configs: Vec<PathBuf>,
+        last_config: Option<PathBuf>
+}
+
+impl App {
+        const DEFAULT_PATH: LazyLock<PathBuf> = LazyLock::new(|| {
+                let mut path: PathBuf = dirs::config_dir().expect("config dir not found"); 
+                path.push("openvpn-wrapper");
+                path
+        });
+
+        fn connect(&self, path: PathBuf) {
+                todo!();
+        }
+
+        fn start(&self) {
+                match self.last_config {
+                        Some(ref path) => self.connect(path.to_path_buf()),
+                        None => todo!(),
+                }
+        }
 }
 
 fn main() {
@@ -27,7 +55,8 @@ fn main() {
 
         match args.command {
                 Commands::Auth => {
-                        println!("Auth");
+                        // Ask for user and password on stdin
+                        println!("Default path {:?}", App::DEFAULT_PATH);
                 }
                 Commands::Connect { path } => {
                         println!("Connect: {}", path);
