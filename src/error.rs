@@ -6,9 +6,12 @@ pub enum Error {
 	#[error("config '{0}' not found")]
 	ConfigNotFound(String),
 
-	#[error("no last used config was found")]
-	NoLastConfig(String),
+	#[error("failed to create socket")]
+	SocketBuildError,
 
-	#[error("could not access config file {1:?}: {0}")]
-	Io(std::io::Error, PathBuf),
+	#[error("failed to connect to socket")]
+	SocketConnectionError,
+
+	#[error("io error: {0}")]
+	Io(#[from] std::io::Error),
 }
