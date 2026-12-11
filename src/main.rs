@@ -128,7 +128,8 @@ async fn main() -> anyhow::Result<()> {
         let app = App::new()?;
 
         if let Commands::__Daemon = args.command {
-                return daemon::run(&app.sock).await?;
+                daemon::run(&app.sock).await?;
+                return Ok(());
         }
 
         let stream = connect_or_spawn(&app.sock).await?;
