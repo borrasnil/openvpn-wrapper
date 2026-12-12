@@ -1,6 +1,7 @@
 use crate::error::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 use std::path::PathBuf;
+use std::time::Duration;
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 struct Creds {
@@ -16,5 +17,6 @@ struct State {
 }
 
 pub async fn run(sock: &PathBuf) -> Result<(), Error> {
-        todo!();
+        tokio::time::sleep(Duration::from_millis(10000)).await;
+        Ok(())
 }

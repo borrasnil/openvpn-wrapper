@@ -1,15 +1,15 @@
 mod error;
 mod daemon;
+mod protocol;
 
-use daemon::run;
 use error::Error;
-use clap::{Parser, Subcommand};
 use std::sync::LazyLock;
 use std::path::PathBuf;
 use std::time::Duration;
 use std::process::Stdio;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
+use clap::{Parser, Subcommand};
 use tokio::net::UnixStream;
 
 #[derive(Debug, Subcommand)]
