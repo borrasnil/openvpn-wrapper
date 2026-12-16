@@ -27,8 +27,10 @@ Current inventory from `Cargo.toml`, updated by the 002-daemon feature. No new c
 
 | Crate | Version | Enabled features | Reason |
 | --- | --- | --- | --- |
+| `anstream` | 1.0.1 | default | Auto-stripping stdout and stderr prints, global color choice. Promoted to direct in 007 |
+| `anstyle` | 1.0.14 | default | Style segments for pretty errors and status. Promoted to direct in 007 |
 | `anyhow` | 1.0.104 | default | Error return at the binary boundary in `main` |
-| `clap` | 4.6.8 | `derive`, `error-context`, `help`, `std`, `suggestions`, `usage`. No `color` feature | CLI parsing in `src/main.rs`. Color is off so clap help and errors emit no ANSI sequences |
+| `clap` | 4.6.8 | `derive` plus defaults including `color` | CLI parsing in `src/main.rs`. Clap strips its styling when output is piped |
 | `dirs` | 6.0.0 | default | Config dir and runtime dir paths |
 | `nix` | 0.32.0 | `fs`, `process`, `signal`, `term`, `user` | `fork`, `setsid`, and stdio redirect for daemon detach, SIGTERM to the OpenVPN child, uid for the fallback socket path, termios echo-off for hidden password input |
 | `rand` | 0.8 | default | Random config choice for `start` in the daemon |
@@ -40,4 +42,4 @@ Current inventory from `Cargo.toml`, updated by the 002-daemon feature. No new c
 | `tracing-subscriber` | 0.3.24 | `env-filter` | Subscriber initialised once in `main`, controlled by `RUST_LOG` and the `-v` flag. Approved by the user for 002-daemon |
 | `zeroize` | 1.9.2 | `derive` | `Creds` zeroizing in `src/daemon.rs` |
 
-> Last modified: Tue Dec 15 13:48:04 CET 2026
+> Last modified: Wed Dec 16 11:46:45 CET 2026

@@ -65,13 +65,13 @@ Hidden password input:
 
 1. Convert the given path to an absolute path against the CLI working directory before sending. The daemon may have been spawned from an earlier working directory, so a relative path sent as-is could resolve in the wrong place.
 2. Send `Request::Connect` with the absolute path.
-3. On `Ok`, print `Connected.`
+3. On `Ok`, send `Request::Status` on the same connection and print only the status output from 007. A disconnected follow-up fails with `ERROR: failed to connect`, exit 1.
 4. Daemon-side failures keep their 002 meanings: already connected, missing config, and spawn failure arrive as `Err` messages.
 
 ### start
 
 1. Send `Request::Start`.
-2. On `Ok`, send `Request::Status` on the same connection and print `Connected using <config>.` with the config from the status response.
+2. On `Ok`, send `Request::Status` on the same connection and print only the status output from 007.
 3. If the follow-up status reports disconnected, the child died right after starting. Fail with `error: failed to connect`, exit 1.
 
 ### stop
@@ -111,10 +111,10 @@ Status: disconnected
 - **AC-1**: Given a running daemon, when `vpn auth` reads a username and password, then it sends one `Auth` request, prints `Credentials stored.`, and the password bytes never appear in captured stdout or stderr after entry.
 - **AC-2**: Given an empty username, when `vpn auth` runs, then it exits 1 with `error: username must not be empty` and sends no request.
 - **AC-3**: Given a relative config path, when `vpn connect <path>` runs, then the request sent to the daemon carries the absolute path resolved against the CLI working directory.
-- **AC-4**: Given daemon `Ok` for connect, when `vpn connect` completes, then stdout is `Connected.` and exit is 0.
+- **AC-4**: Given daemon `Ok` for connect with a connected follow-up status, when `vpn connect` completes, then stdout is only the status output, and exit is 0.
 - **AC-5**: Given daemon `Err` for connect, when `vpn connect` completes, then stderr is `error: <daemon message>`, exit is 1, and with `-v` the tracing error line carries the same message.
 - **AC-6**: Given daemon `NeedAuth` for connect or start, when the command completes, then stderr is `error: authentication required; run 'vpn auth' first`, exit is 1, and no prompt was printed.
-- **AC-7**: Given daemon `Ok` for start with a connected follow-up status, when `vpn start` completes, then stdout is `Connected using <config>.` naming the config from the status response.
+- **AC-7**: Given daemon `Ok` for start with a connected follow-up status, when `vpn start` completes, then stdout is only the status output, including the config from the status response.
 - **AC-8**: Given daemon `Ok` for start with a disconnected follow-up status, when `vpn start` completes, then it fails with `error: failed to connect`, exit 1.
 - **AC-9**: Given a connected daemon, when `vpn stop` runs, then it sends status then stop and prints `Stopped.`
 - **AC-10**: Given a disconnected daemon, when `vpn stop` runs, then it prints `Not connected.`, sends no stop request, and exits 0.
@@ -150,7 +150,7 @@ Status: disconnected
 
 ## Constraints
 
-- No ANSI output from the CLI. Tracing keeps `with_ansi(false)`. Prompts go to stderr, results to stdout.
+- Output styling was plain in this feature. Superseded by `specs/features/007-user-display/spec.md`, which governs colors and formatting. Prompts go to stderr, results to stdout.
 - Passwords never enter tracing fields, error messages, or handler return strings. Instrument handlers that touch credentials with `skip_all`.
 - No new crate. Hidden input uses `nix` termios through its `term` feature on the already-present `nix` dependency. The user removed the earlier `rpassword` approval on 2026-12-15.
 - Unix only, as before. Termios handling goes through `nix` calls shared by macOS, Linux, and OpenBSD.
@@ -179,6 +179,8 @@ Recorded 2026-12-15 during implementation:
 - Manual smoke against the running daemon in release mode: `status` printed `Status: disconnected`, idle `stop` printed `Not connected.`, `connect` with a missing path printed `error: config '/tmp/does-not-exist.ovpn' not found` with exit 1.
 - Successful `connect` and `start` against a real OpenVPN config remain untested here by design. That smoke needs a user-supplied config and network, and would spawn a real VPN child from the test account.
 - Post-005 daemon spawn fix: child stdin credential feeding fails on OpenVPN 2.7 without a TTY. The daemon now passes credentials through a private auth file, captures child output for startup failures, and falls back for missing up/down scripts. See the 002 post-implementation fixes. CLI behaviour here is unchanged.
+- Post-005 display fix: `specs/features/007-user-display/spec.md` supersedes the exact success strings and status format here. Success phrases are lowercase and plain, prompts use aligned colons, status uses aligned gray labels with white values, and pretty errors use a red uppercase `ERROR:` prefix with a dark-gray message.
+- Post-005 QoL fix: successful `connect` and `start` print only the status output, executing the same status formatting as `status`, so the user sees config and pid without running `status` separately. No confirmation line precedes it. Verified end to end with a fake OpenVPN child, and a disconnected follow-up for connect fails with `failed to connect`.
 
 ## Definition of done
 
@@ -187,4 +189,4 @@ Recorded 2026-12-15 during implementation:
 - [x] Every acceptance criterion has a test or a recorded manual check.
 - [x] Quality gates pass. See `specs/rules/code.md`.
 
-> Last modified: Tue Dec 15 14:01:37 CET 2026
+> Last modified: Wed Dec 16 12:39:33 CET 2026

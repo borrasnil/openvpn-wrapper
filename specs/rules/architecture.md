@@ -42,7 +42,7 @@ No other modules exist yet. Add a module only when a feature spec needs it, and 
 - Platforms: OpenBSD, Linux, and macOS. No Windows. Platform-specific code is acceptable where systems differ, for example runtime dir paths.
 - OpenVPN binary: PATH lookup. Elevated privileges are required. The CLI runs as the normal user and spawns the daemon through sudo, so only the daemon runs elevated. Socket dir paths and permissions must let the normal-user CLI connect to a socket bound by the elevated daemon.
 - Config selection: `connect` takes the path the user passes. `start` picks a random `.ovpn` file from the config dir and creates that dir if it is missing.
-- Config dir: `dirs::config_dir()` joined with `openvpn-wrapper`. The CLI creates it as the CLI user with mode `0o700` on startup and passes it to the daemon at spawn. The daemon lists `.ovpn` files there for `start`. Generated fallback up/down scripts live in `<config_dir>/scripts/`.
+- Config dir: XDG-style on every platform. `$XDG_CONFIG_HOME/openvpn-wrapper` when `XDG_CONFIG_HOME` is absolute, otherwise `$HOME/.config/openvpn-wrapper`. Do not use `dirs::config_dir()` here. On macOS it returns the Library Application Support path, which users do not expect. The CLI resolves the path, migrates the legacy macOS folder by rename when the new folder is missing, creates it as the CLI user with mode `0o700` on startup, and passes it to the daemon at spawn. The daemon lists `.ovpn` files there for `start`. Generated fallback up/down scripts live in `<config_dir>/scripts/`.
 - Socket dir: `dirs::runtime_dir()` when available. Fallback is a per-user path under `/tmp` built with the uid. The socket file is named `vpn.sock`.
 - Socket dir creation uses mode `0o700`.
 - Spawn wait: after spawning, the CLI retries the socket connect every 50 ms while the sudo child lives, up to a 60 second cap for password typing. If the child exits before the socket accepts, or the cap passes, it returns `Error::DaemonSpawnFailed` at once.
@@ -82,4 +82,4 @@ Current code does not meet every rule in `specs/rules/code.md`. Fix deviations i
 - Update this file in the same feature when modules, commands, or ownership change. One line per module is enough.
 - Remove lines for code that no longer exists. A stale map costs more tokens than no map.
 
-> Last modified: Tue Dec 15 14:10:22 CET 2026
+> Last modified: Wed Dec 16 11:05:19 CET 2026

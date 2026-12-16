@@ -6,16 +6,18 @@ WIP. The daemon serves the Unix socket and manages the OpenVPN child
 process. The CLI spawns the daemon through sudo and sends it requests for
 every command. See `specs/features/001-vpn-wrapper/spec.md` for the
 baseline spec and `specs/features/005-cli-client/spec.md` for the CLI
-client. Add `-v` to any CLI command for debug tracing.
+client. Add `-v` to any CLI command for debug tracing. Color is automatic on terminals and plain
+on pipes. Use `--color=always` or `--color=never` to override, or set
+`NO_COLOR` to disable it.
 
 ## Usage
 
-- **Auth**: Asks for a username and a hidden password. Stored by the daemon and passed to OpenVPN through a private auth file while connected. Deleted on stop or exit. Prints `Credentials stored.`
-- **Connect**: Pass a `.ovpn` path and connect using it. Prints `Connected.`
-- **Start**: Connects using a random `.ovpn` file from the config dir. Prints `Connected using <config>.`
-- **Stop**: Stops the current VPN connection. Prints `Stopped.`, or `Not connected.` when idle.
+- **Auth**: Asks for a username and a hidden password. Stored by the daemon and passed to OpenVPN through a private auth file while connected. Deleted on stop or exit. Prints `credentials stored.`
+- **Connect**: Pass a `.ovpn` path and connect using it. Prints only the status block on success.
+- **Start**: Connects using a random `.ovpn` file from `~/.config/openvpn-wrapper`. Prints only the status block on success.
+- **Stop**: Stops the current VPN connection. Prints `stopped.`, or `not connected.` when idle.
 - **Status**: Prints connection state, config path, and pid when connected.
-- **Kill**: Stops the daemon gracefully, including any running OpenVPN child. Prints `Daemon stopped.`, or `Daemon is not running.` when nothing is listening.
+- **Kill**: Stops the daemon gracefully, including any running OpenVPN child. Prints `daemon stopped.`, or `daemon is not running.` when nothing is listening.
 
 ```sh
 vpn auth

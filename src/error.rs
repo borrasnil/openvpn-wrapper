@@ -8,6 +8,9 @@ pub enum Error {
     #[error("config dir not found")]
     ConfigDirNotFound,
 
+    #[error("no .ovpn configs found in '{0}'; add a config file there")]
+    NoConfigs(String),
+
     #[error("failed to create socket")]
     SocketBuild,
 

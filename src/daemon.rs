@@ -332,7 +332,7 @@ async fn handle_request(state: &mut State, request: Request) -> Response {
             }
             if configs.is_empty() {
                 return Response::Err(
-                    Error::ConfigNotFound(state.config_dir.display().to_string()).to_string(),
+                    Error::NoConfigs(state.config_dir.display().to_string()).to_string(),
                 );
             }
             let chosen = {
@@ -786,7 +786,10 @@ mod tests {
         let missing = dir.join("missing-configs");
         let mut state = state_with_creds(missing.clone(), &bin);
         let resp = handle_request(&mut state, Request::Start).await;
-        assert!(matches!(resp, Response::Err(_)), "start missing: {resp:?}");
+        assert!(
+            matches!(&resp, Response::Err(m) if m.contains("no .ovpn configs found")),
+            "start missing: {resp:?}"
+        );
         assert!(missing.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }

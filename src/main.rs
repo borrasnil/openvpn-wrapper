@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
-use tracing::{error, instrument};
+use tracing::{error, info, instrument, warn};
 
 #[derive(Debug, Subcommand)]
 enum Commands {
@@ -36,17 +36,29 @@ enum Commands {
     },
 }
 
+impl Commands {
+    fn name(&self) -> &'static str {
+        match self {
+            Commands::Auth => "auth",
+            Commands::Connect { .. } => "connect",
+            Commands::Start => "start",
+            Commands::Stop => "stop",
+            Commands::Status => "status",
+            Commands::Kill => "kill",
+            Commands::__Daemon { .. } => "__daemon",
+        }
+    }
+}
+
 #[derive(Debug, Parser)]
-#[command(
-    name = "vpn",
-    version,
-    about = "A openvpn config file wrapper",
-    disable_colored_help = true
-)]
+#[command(name = "vpn", version, about = "A openvpn config file wrapper")]
 struct Cli {
     /// Enable debug tracing.
     #[arg(short, long, global = true)]
     verbose: bool,
+    /// Set color output: auto, always, or never.
+    #[arg(long, global = true, value_enum, default_value_t = clap::ColorChoice::Auto)]
+    color: clap::ColorChoice,
     #[command(subcommand)]
     command: Commands,
 }
@@ -57,10 +69,45 @@ struct App {
     sock: PathBuf,
 }
 
+/// XDG-style config dir on every platform: `$XDG_CONFIG_HOME` when it
+/// is absolute, otherwise `$HOME/.config`, joined with `openvpn-wrapper`.
+fn xdg_config_dir(xdg: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(xdg) = xdg {
+        let path = Path::new(xdg);
+        if path.is_absolute() {
+            return Some(path.join("openvpn-wrapper"));
+        }
+    }
+    home.map(|home| home.join(".config").join("openvpn-wrapper"))
+}
+
+#[cfg(target_os = "macos")]
+fn migrate_legacy_config_dir(preferred: &Path) {
+    let Some(legacy) = dirs::config_dir().map(|path| path.join("openvpn-wrapper")) else {
+        return;
+    };
+    if legacy == preferred || !legacy.exists() || preferred.exists() {
+        return;
+    }
+    if let Some(parent) = preferred.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        warn!(error = %e, path = %parent.display(), "failed to create config parent for legacy migration");
+        return;
+    }
+    if let Err(e) = std::fs::rename(&legacy, preferred) {
+        warn!(error = %e, from = %legacy.display(), to = %preferred.display(), "failed to migrate legacy config dir");
+    }
+}
+
 impl App {
     fn config_dir() -> Result<PathBuf, Error> {
-        let mut path = dirs::config_dir().ok_or(Error::ConfigDirNotFound)?;
-        path.push("openvpn-wrapper");
+        let xdg = std::env::var_os("XDG_CONFIG_HOME");
+        let home = dirs::home_dir();
+        let path =
+            xdg_config_dir(xdg.as_deref(), home.as_deref()).ok_or(Error::ConfigDirNotFound)?;
+        #[cfg(target_os = "macos")]
+        migrate_legacy_config_dir(&path);
         Ok(path)
     }
 
@@ -97,7 +144,7 @@ impl App {
 ///
 /// Stdio stays inherited so sudo can prompt for its password on the
 /// terminal. The daemon detaches itself after sudo execs it. See
-/// `daemon::detach`.
+/// `daemon::daemonize`.
 #[instrument]
 fn daemon_spawn_command(exe: &Path, sock: &Path, config_dir: &Path) -> std::process::Command {
     let mut cmd = std::process::Command::new("sudo");
@@ -111,9 +158,11 @@ async fn connect_or_spawn(sock: &PathBuf, config_dir: &PathBuf) -> Result<UnixSt
     // Try connecting to the socket, if it exists
     // the daemon exists too, no need to continue.
     if let Ok(s) = UnixStream::connect(sock).await {
+        info!(sock = %sock.display(), "daemon already running");
         return Ok(s);
     }
 
+    info!(sock = %sock.display(), "spawning daemon via sudo");
     let exe = std::env::current_exe()?;
     let mut child = daemon_spawn_command(&exe, sock, config_dir).spawn()?;
 
@@ -123,6 +172,22 @@ async fn connect_or_spawn(sock: &PathBuf, config_dir: &PathBuf) -> Result<UnixSt
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         if let Ok(s) = UnixStream::connect(sock).await {
+            // Wait briefly for the sudo monitor to exit. It holds the
+            // terminal in raw relay mode while running the daemon
+            // parent. Output printed during that window loses its
+            // carriage returns and garbles the shell prompt. The
+            // monitor exits right after the daemon parent does, which
+            // is what just became connectable.
+            let sudo_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while tokio::time::Instant::now() < sudo_deadline {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(_) => break,
+                }
+            }
             return Ok(s);
         }
         match child.try_wait() {
@@ -141,9 +206,93 @@ async fn connect_or_spawn(sock: &PathBuf, config_dir: &PathBuf) -> Result<UnixSt
     }
 }
 
+/// Stderr writer that always emits CRLF line endings.
+///
+/// While sudo relays through its pty, the real terminal sits in raw
+/// mode with ONLCR off. Plain `\n` then moves down without returning
+/// the carriage, so tracing lines stack up indented and corrupt the
+/// shell prompt. Writing `\r\n` explicitly is harmless on a cooked
+/// terminal, where ONLCR turns the `\n` into another `\r\n` at column 0.
+struct CrLfWriter {
+    prev: Option<u8>,
+}
+
+fn translate_crlf(prev: Option<u8>, buf: &[u8]) -> (Vec<u8>, Option<u8>) {
+    let mut out = Vec::with_capacity(buf.len() + 1);
+    let mut prev = prev;
+    for &byte in buf {
+        if byte == b'\n' && prev != Some(b'\r') {
+            out.push(b'\r');
+        }
+        out.push(byte);
+        prev = Some(byte);
+    }
+    (out, prev)
+}
+
+impl std::io::Write for CrLfWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let (out, prev) = translate_crlf(self.prev, buf);
+        self.prev = prev;
+        std::io::stderr().lock().write_all(&out)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stderr().flush()
+    }
+}
+
 /// Tracing stays off by default. It turns on in debug builds, with
 /// `-v`, or when `RUST_LOG` sets a filter. Returns whether tracing is on,
 /// so `main` can pick tracing errors or a plain user-facing error.
+fn apply_color_choice(choice: clap::ColorChoice) {
+    match choice {
+        clap::ColorChoice::Auto => anstream::ColorChoice::Auto,
+        clap::ColorChoice::Always => anstream::ColorChoice::Always,
+        clap::ColorChoice::Never => anstream::ColorChoice::Never,
+    }
+    .write_global();
+}
+
+/// Seed the anstream global choice from argv before parsing, so clap
+/// help and parse errors honor an explicit `--color` value too. This
+/// only reads the flag. Env and TTY detection stay inside anstream.
+fn seed_color_choice_from_argv() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    for (index, arg) in args.iter().enumerate() {
+        if arg == "--" {
+            break;
+        }
+        let value: Option<&str> = if arg == "--color" {
+            args.get(index + 1).map(String::as_str)
+        } else {
+            arg.strip_prefix("--color=")
+        };
+        if let Some(value) = value {
+            if let Ok(choice) = value.parse::<clap::ColorChoice>() {
+                apply_color_choice(choice);
+            }
+            break;
+        }
+    }
+}
+
+fn format_pretty_error(message: &str) -> String {
+    let error_style =
+        anstyle::Style::new().fg_color(Some(anstyle::Color::Ansi(anstyle::AnsiColor::Red)));
+    let message_style =
+        anstyle::Style::new().fg_color(Some(anstyle::Color::Ansi(anstyle::AnsiColor::BrightBlack)));
+    format!(
+        "{}ERROR:{} {}{}{}",
+        error_style.render(),
+        error_style.render_reset(),
+        message_style.render(),
+        message,
+        message_style.render_reset()
+    )
+}
+
 fn init_tracing(verbose: bool) -> bool {
     // An empty RUST_LOG parses as an all-off filter. Treat it as unset.
     let env_filter = match std::env::var("RUST_LOG") {
@@ -163,8 +312,16 @@ fn init_tracing(verbose: bool) -> bool {
         // No ANSI styling in tracing output. Escape codes interfere
         // with zsh prompt redraw around sudo password prompts.
         Some(filter) => {
+            // Span close events make `-v` visible on success paths too.
+            // Without them, instrumented functions emit nothing unless
+            // they log an event, so a working command looks untraced.
             let _ = tracing_subscriber::fmt()
-                .with_ansi(false)
+                .with_ansi(
+                    anstream::AutoStream::choice(&std::io::stderr())
+                        != anstream::ColorChoice::Never,
+                )
+                .with_writer(|| CrLfWriter { prev: None })
+                .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
                 .with_env_filter(filter)
                 .try_init();
             true
@@ -238,7 +395,7 @@ async fn auth_with_credentials(
         return Err(Error::UsernameEmpty);
     }
     client.expect_ok(&Request::Auth { user, pass }).await?;
-    Ok("Credentials stored.".to_string())
+    Ok("credentials stored.".to_string())
 }
 
 /// Restores terminal echo on drop.
@@ -277,7 +434,7 @@ fn trim_password_end(value: &str) -> String {
 
 #[instrument(skip_all)]
 fn read_password() -> Result<String, Error> {
-    eprint!("Password: ");
+    eprint!("Password : ");
     std::io::stderr().flush()?;
 
     let mut password = String::new();
@@ -295,7 +452,7 @@ fn read_password() -> Result<String, Error> {
 
 #[instrument(skip_all)]
 async fn auth_cmd(client: &mut Client) -> Result<String, Error> {
-    eprint!("Username: ");
+    eprint!("Username : ");
     std::io::stderr().flush()?;
     let mut username = String::new();
     std::io::stdin().lock().read_line(&mut username)?;
@@ -315,53 +472,130 @@ fn absolutize(path: &Path, cwd: &Path) -> PathBuf {
     }
 }
 
+/// The status output for a connection that must be up. This is the
+/// same formatting `status_cmd` uses, so connect and start show the
+/// one status format and nothing else on success.
+#[instrument(skip_all)]
+async fn connected_status_output(client: &mut Client) -> Result<String, Error> {
+    let (connected, config, pid) = client.request_status().await?;
+    match (connected, config) {
+        (true, Some(config)) => Ok(format_status_styled(true, Some(config), pid)),
+        (true, None) => Err(Error::BadDaemonResponse),
+        (false, _) => Err(Error::ConnectFailed),
+    }
+}
+
 #[instrument(skip_all)]
 async fn connect_cmd(client: &mut Client, path: &Path, cwd: &Path) -> Result<String, Error> {
     let absolute = absolutize(path, cwd);
     client
         .expect_ok(&Request::Connect { path: absolute })
         .await?;
-    Ok("Connected.".to_string())
+    connected_status_output(client).await
 }
 
 #[instrument(skip_all)]
 async fn start_cmd(client: &mut Client) -> Result<String, Error> {
     client.expect_ok(&Request::Start).await?;
-    let (connected, config, _) = client.request_status().await?;
-    match (connected, config) {
-        (true, Some(config)) => Ok(format!("Connected using {}.", config.display())),
-        _ => Err(Error::ConnectFailed),
-    }
+    connected_status_output(client).await
 }
 
 #[instrument(skip_all)]
 async fn stop_cmd(client: &mut Client) -> Result<String, Error> {
     let (connected, _, _) = client.request_status().await?;
     if !connected {
-        return Ok("Not connected.".to_string());
+        return Ok("not connected.".to_string());
     }
     client.expect_ok(&Request::Stop).await?;
-    Ok("Stopped.".to_string())
+    Ok("stopped.".to_string())
 }
 
+const STATUS_HEADER_WIDTH: usize = 44;
+
+fn status_dashes(state: &str) -> String {
+    let suffix = format!("vpn {}", env!("CARGO_PKG_VERSION"));
+    let prefix_len = state.chars().count() + 2;
+    let suffix_len = suffix.chars().count() + 2;
+    let count = STATUS_HEADER_WIDTH.saturating_sub(prefix_len + suffix_len);
+    "─".repeat(count)
+}
+
+#[cfg(test)]
+fn status_header_plain(state: &str) -> String {
+    format!(
+        "{state}  {}  vpn {}",
+        status_dashes(state),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+#[cfg(test)]
 fn format_status(connected: bool, config: Option<PathBuf>, pid: Option<u32>) -> String {
     if !connected {
-        return "Status: disconnected".to_string();
+        return "Status : disconnected".to_string();
     }
-    let mut out = String::from("Status: connected");
+    let mut lines = vec![status_header_plain("connected")];
     if let Some(config) = config {
-        out.push_str(&format!("\nConfig: {}", config.display()));
+        lines.push(format!("  {:<6} : {}", "Config", config.display()));
     }
     if let Some(pid) = pid {
-        out.push_str(&format!("\nPID: {pid}"));
+        lines.push(format!("  {:<6} : {}", "PID", pid));
     }
-    out
+    lines.join("\n")
+}
+
+fn styled_segment(style: anstyle::Style, text: &str) -> String {
+    format!("{}{}{}", style.render(), text, style.render_reset())
+}
+
+fn format_status_styled(connected: bool, config: Option<PathBuf>, pid: Option<u32>) -> String {
+    let gray_style =
+        anstyle::Style::new().fg_color(Some(anstyle::Color::Ansi(anstyle::AnsiColor::BrightBlack)));
+    let white_style =
+        anstyle::Style::new().fg_color(Some(anstyle::Color::Ansi(anstyle::AnsiColor::White)));
+
+    if !connected {
+        return format!(
+            "{}{}",
+            styled_segment(gray_style, "Status"),
+            styled_segment(white_style, " : disconnected")
+        );
+    }
+
+    let state_style =
+        anstyle::Style::new().fg_color(Some(anstyle::Color::Ansi(anstyle::AnsiColor::BrightGreen)));
+    let pid_style =
+        anstyle::Style::new().fg_color(Some(anstyle::Color::Rgb(anstyle::RgbColor(86, 182, 242))));
+    let suffix = format!("vpn {}", env!("CARGO_PKG_VERSION"));
+    let mut lines = vec![format!(
+        "{}  {}  {}",
+        styled_segment(state_style, "connected"),
+        status_dashes("connected"),
+        styled_segment(gray_style, &suffix)
+    )];
+    if let Some(config) = config {
+        lines.push(format!(
+            "  {}{}{}",
+            styled_segment(gray_style, &format!("{:<6}", "Config")),
+            styled_segment(white_style, " : "),
+            styled_segment(white_style, &config.display().to_string())
+        ));
+    }
+    if let Some(pid) = pid {
+        lines.push(format!(
+            "  {}{}{}",
+            styled_segment(gray_style, &format!("{:<6}", "PID")),
+            styled_segment(white_style, " : "),
+            styled_segment(pid_style, &pid.to_string())
+        ));
+    }
+    lines.join("\n")
 }
 
 #[instrument(skip_all)]
 async fn status_cmd(client: &mut Client) -> Result<String, Error> {
     let (connected, config, pid) = client.request_status().await?;
-    Ok(format_status(connected, config, pid))
+    Ok(format_status_styled(connected, config, pid))
 }
 
 #[instrument]
@@ -410,16 +644,16 @@ async fn sudo_kill(pid: u32) -> Result<(), Error> {
 #[instrument(skip_all)]
 async fn kill_with_client(client: &mut Client, sock: &Path) -> Result<String, Error> {
     match client.expect_ok(&Request::Kill).await {
-        Ok(()) => Ok("Daemon stopped.".to_string()),
+        Ok(()) => Ok("daemon stopped.".to_string()),
         Err(Error::Daemon(message)) => match read_pidfile(sock) {
             Some(pid) => {
                 sudo_kill(pid).await?;
-                Ok("Daemon stopped.".to_string())
+                Ok("daemon stopped.".to_string())
             }
             None => Err(Error::Daemon(message)),
         },
         Err(Error::ConnectionClosed) => match read_pidfile(sock) {
-            Some(pid) if !pid_alive(pid) => Ok("Daemon stopped.".to_string()),
+            Some(pid) if !pid_alive(pid) => Ok("daemon stopped.".to_string()),
             _ => Err(Error::ConnectionClosed),
         },
         Err(e) => Err(e),
@@ -433,7 +667,7 @@ async fn kill_cmd(sock: &Path) -> Result<String, Error> {
             let mut client = Client::new(stream);
             kill_with_client(&mut client, sock).await
         }
-        Err(_) => Ok("Daemon is not running.".to_string()),
+        Err(_) => Ok("daemon is not running.".to_string()),
     }
 }
 
@@ -445,6 +679,7 @@ async fn run(args: Cli) -> anyhow::Result<()> {
     }
 
     let app = App::new()?;
+    let command_name = args.command.name();
 
     let output = match args.command {
         Commands::Auth => {
@@ -471,13 +706,16 @@ async fn run(args: Cli) -> anyhow::Result<()> {
         Commands::Kill => kill_cmd(&app.sock).await?,
         Commands::__Daemon { .. } => unreachable!(),
     };
-    println!("{output}");
+    info!(command = command_name, "command completed");
+    anstream::println!("{output}");
 
     Ok(())
 }
 
 fn main() {
+    seed_color_choice_from_argv();
     let args = Cli::parse();
+    apply_color_choice(args.color);
 
     // Daemonize before any runtime or tracing subscriber exists. The
     // fork parent waits for the socket, then exits. The fork child
@@ -499,9 +737,9 @@ fn main() {
     if let Err(e) = result {
         if tracing_on {
             error!(error = %e, "command failed");
-        } else {
-            eprintln!("error: {e:#}");
         }
+        let message = format!("{e:#}");
+        anstream::eprintln!("{}", format_pretty_error(&message));
         std::process::exit(1);
     }
 }
@@ -584,7 +822,7 @@ mod tests {
         let out = auth_with_credentials(&mut client, "alice".to_string(), "secret".to_string())
             .await
             .expect("auth");
-        assert_eq!(out, "Credentials stored.");
+        assert_eq!(out, "credentials stored.");
         let _ = task.await;
         let requests = received_requests(&received);
         assert!(matches!(
@@ -608,17 +846,47 @@ mod tests {
     // AC-3, AC-4
     #[tokio::test]
     async fn connect_absolutizes_and_confirms() {
-        let (mut client, task, received) = client_and_fake(vec![Response::Ok]);
+        let (mut client, task, received) = client_and_fake(vec![
+            Response::Ok,
+            Response::Status {
+                connected: true,
+                config: Some(PathBuf::from("/work/dir/rel.ovpn")),
+                pid: Some(777),
+            },
+        ]);
         let out = connect_cmd(&mut client, Path::new("rel.ovpn"), Path::new("/work/dir"))
             .await
             .expect("connect");
-        assert_eq!(out, "Connected.");
+        assert_eq!(
+            strip_ansi(&out),
+            format!(
+                "{}\n  Config : /work/dir/rel.ovpn\n  PID    : 777",
+                expected_connected_header()
+            )
+        );
         let _ = task.await;
         let requests = received_requests(&received);
         assert!(matches!(
             &requests[..],
-            [Request::Connect { path }] if path == Path::new("/work/dir/rel.ovpn")
+            [Request::Connect { path }, Request::Status] if path == Path::new("/work/dir/rel.ovpn")
         ));
+    }
+
+    #[tokio::test]
+    async fn connect_disconnected_followup_fails() {
+        let (mut client, task, _) = client_and_fake(vec![
+            Response::Ok,
+            Response::Status {
+                connected: false,
+                config: None,
+                pid: None,
+            },
+        ]);
+        let err = connect_cmd(&mut client, Path::new("/x.ovpn"), Path::new("/"))
+            .await
+            .expect_err("connect should fail");
+        assert_eq!(err.to_string(), "failed to connect");
+        let _ = task.await;
     }
 
     // AC-5
@@ -657,7 +925,13 @@ mod tests {
             },
         ]);
         let out = start_cmd(&mut client).await.expect("start");
-        assert_eq!(out, "Connected using /cfg/a.ovpn.");
+        assert_eq!(
+            strip_ansi(&out),
+            format!(
+                "{}\n  Config : /cfg/a.ovpn\n  PID    : 4242",
+                expected_connected_header()
+            )
+        );
         let _ = task.await;
         let requests = received_requests(&received);
         assert!(matches!(&requests[..], [Request::Start, Request::Status]));
@@ -691,7 +965,7 @@ mod tests {
             Response::Ok,
         ]);
         let out = stop_cmd(&mut client).await.expect("stop");
-        assert_eq!(out, "Stopped.");
+        assert_eq!(out, "stopped.");
         let _ = task.await;
         let requests = received_requests(&received);
         assert!(matches!(&requests[..], [Request::Status, Request::Stop]));
@@ -706,9 +980,48 @@ mod tests {
             pid: None,
         }]);
         let out = stop_cmd(&mut client).await.expect("stop idle");
-        assert_eq!(out, "Not connected.");
+        assert_eq!(out, "not connected.");
         let _ = task.await;
         assert_eq!(received_requests(&received).len(), 1);
+    }
+
+    fn expected_connected_header() -> String {
+        let suffix = format!("vpn {}", env!("CARGO_PKG_VERSION"));
+        let prefix = "connected  ";
+        let dashes = 44usize.saturating_sub(prefix.chars().count() + suffix.chars().count() + 2);
+        format!("{prefix}{}  {suffix}", "─".repeat(dashes))
+    }
+
+    fn strip_ansi(value: &str) -> String {
+        let mut out = String::new();
+        let mut chars = value.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\u{1b}' {
+                // Skip ESC, the CSI introducer '[', then parameters
+                // until the final byte in '@'..='~'.
+                let _ = chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn status_plain_format_aligned() {
+        assert_eq!(
+            format_status(true, Some(PathBuf::from("/cfg/a.ovpn")), Some(4242)),
+            format!(
+                "{}\n  Config : /cfg/a.ovpn\n  PID    : 4242",
+                expected_connected_header()
+            )
+        );
+        assert_eq!(format_status(false, None, None), "Status : disconnected");
     }
 
     // AC-11
@@ -720,7 +1033,27 @@ mod tests {
             pid: Some(4242),
         }]);
         let out = status_cmd(&mut client).await.expect("status");
-        assert_eq!(out, "Status: connected\nConfig: /cfg/a.ovpn\nPID: 4242");
+        assert_eq!(
+            strip_ansi(&out),
+            format!(
+                "{}\n  Config : /cfg/a.ovpn\n  PID    : 4242",
+                expected_connected_header()
+            )
+        );
+        assert!(out.contains("\u{1b}[90m"), "label gray missing: {out:?}");
+        assert!(out.contains("\u{1b}[37m"), "colon white missing: {out:?}");
+        assert!(
+            out.contains("\u{1b}[37m/cfg/a.ovpn"),
+            "path white missing: {out:?}"
+        );
+        assert!(
+            out.contains("\u{1b}[92m"),
+            "state light green missing: {out:?}"
+        );
+        assert!(
+            out.contains("\u{1b}[38;2;86;182;242m"),
+            "pid sky blue missing: {out:?}"
+        );
         let _ = task.await;
     }
 
@@ -733,7 +1066,7 @@ mod tests {
             pid: None,
         }]);
         let out = status_cmd(&mut client).await.expect("status");
-        assert_eq!(out, "Status: disconnected");
+        assert_eq!(strip_ansi(&out), "Status : disconnected");
         let _ = task.await;
     }
 
@@ -778,7 +1111,7 @@ mod tests {
         let out = kill_with_client(&mut client, Path::new("/unused/vpn.sock"))
             .await
             .expect("kill");
-        assert_eq!(out, "Daemon stopped.");
+        assert_eq!(out, "daemon stopped.");
         let _ = task.await;
         let requests = received_requests(&received);
         assert!(matches!(&requests[..], [Request::Kill]));
@@ -790,7 +1123,7 @@ mod tests {
         let out = kill_cmd(Path::new("/tmp/vpn-kill-test-no-daemon/vpn.sock"))
             .await
             .expect("kill without daemon");
-        assert_eq!(out, "Daemon is not running.");
+        assert_eq!(out, "daemon is not running.");
     }
 
     // 006 AC-4 command shape. The sudo prompt itself is manual.
@@ -803,6 +1136,49 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, ["kill", "-TERM", "4242"]);
+    }
+
+    #[test]
+    fn xdg_config_dir_prefers_absolute_xdg() {
+        let home = Path::new("/Users/kam");
+        assert_eq!(
+            xdg_config_dir(Some(std::ffi::OsStr::new("/xdg")), Some(home)),
+            Some(PathBuf::from("/xdg/openvpn-wrapper"))
+        );
+    }
+
+    #[test]
+    fn xdg_config_dir_falls_back_to_home_dot_config() {
+        let home = Path::new("/Users/kam");
+        assert_eq!(
+            xdg_config_dir(None, Some(home)),
+            Some(PathBuf::from("/Users/kam/.config/openvpn-wrapper"))
+        );
+        assert_eq!(
+            xdg_config_dir(Some(std::ffi::OsStr::new("relative/xdg")), Some(home)),
+            Some(PathBuf::from("/Users/kam/.config/openvpn-wrapper"))
+        );
+        assert_eq!(xdg_config_dir(None, None), None);
+    }
+
+    #[test]
+    fn crlf_translation_adds_missing_carriage_returns() {
+        assert_eq!(translate_crlf(None, b"a\nb\n").0, b"a\r\nb\r\n");
+        assert_eq!(translate_crlf(None, b"a\r\n").0, b"a\r\n");
+        // Split across writes: a trailing \r must not be doubled.
+        let (first, prev) = translate_crlf(None, b"a\r");
+        let (second, _) = translate_crlf(prev, b"\n");
+        assert_eq!(first, b"a\r");
+        assert_eq!(second, b"\n");
+    }
+
+    // 007 AC-10
+    #[test]
+    fn pretty_error_format() {
+        assert_eq!(
+            format_pretty_error("failed to start daemon"),
+            "\u{1b}[31mERROR:\u{1b}[0m \u{1b}[90mfailed to start daemon\u{1b}[0m"
+        );
     }
 
     #[test]

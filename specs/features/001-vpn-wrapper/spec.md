@@ -85,11 +85,11 @@ Wire protocol:
 | --- | --- |
 | CLI parsing with clap | Done in `src/main.rs`. Commands are `auth`, `connect`, `start`, `stop`, `status`, plus hidden `__daemon` |
 | Daemon spawn | Done in `connect_or_spawn` per `specs/features/003-socket-connection/spec.md` and `specs/features/004-daemon-detach/spec.md`. Spawns through sudo with inherited stdio so sudo can prompt, polls the socket while the sudo child lives, and the daemon forks then detaches itself in the child. It writes a pidfile beside the socket |
-| Config dir | CLI computes `dirs::config_dir()/openvpn-wrapper` and passes it to the daemon at spawn. The daemon lists `.ovpn` files there for `start` |
+| Config dir | XDG-style on every platform: `$XDG_CONFIG_HOME/openvpn-wrapper` when `XDG_CONFIG_HOME` is absolute, otherwise `$HOME/.config/openvpn-wrapper`. The CLI resolves it, migrates the legacy macOS Library folder by rename when the new folder is missing, creates it as the CLI user with mode `0o700`, and passes it to the daemon at spawn. The daemon lists `.ovpn` files there for `start` |
 | Socket path | Built from `dirs::runtime_dir()/openvpn-wrapper` or a per-user `/tmp/openvpn-wrapper-<uid>` fallback. Passed to the daemon at spawn |
 | Wire protocol | Serde JSON, newline-delimited, persistent connection. The daemon serves it. The CLI does not send requests yet |
 | Daemon server | Done in `src/daemon.rs`, see `specs/features/002-daemon/spec.md`. Binds the socket, handles requests serially, cleans up on SIGTERM and SIGINT |
-| Commands | Done per `specs/features/005-cli-client/spec.md`. `auth` prompts with hidden password, `connect` absolutizes the path, `start` reports the picked config from a follow-up status, `stop` checks status first, `status` prints plain lines |
+| Commands | Done per `specs/features/005-cli-client/spec.md`. `auth` prompts with hidden password, `connect` absolutizes the path and prints only the status output on success, `start` prints only the status output on success, `stop` checks status first, `status` prints plain lines, `kill` stops the daemon |
 | Credentials | `Creds` with zeroize on drop is stored by the daemon on `auth`. On `connect` and `start` the daemon writes them to a mode `0o600` auth file beside the socket and passes it with `--auth-user-pass` when the config asks for credentials. The file is deleted on stop, reap, and shutdown |
 | OpenVPN child | Started by the daemon with `--config <path>`, found on PATH, stdin null, stdout and stderr captured for startup failures. A 1 second startup grace reports immediate exits as errors with the child output tail. Missing `up` or `down` scripts from the config are replaced with a generated no-op fallback script. `stop` sends SIGTERM |
 | Tests | Daemon unit tests in `src/daemon.rs` and a signal integration test in `tests/daemon_signal.rs` |
@@ -159,4 +159,4 @@ None. All baseline questions were asked and answered on 2026-12-15.
 - [ ] Every acceptance criterion has a test. Tests reference the AC ID.
 - [ ] Quality gates pass. See `specs/rules/code.md`.
 
-> Last modified: Tue Dec 15 14:10:22 CET 2026
+> Last modified: Wed Dec 16 12:39:33 CET 2026

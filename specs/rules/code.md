@@ -22,8 +22,12 @@
 - Library code never initializes a tracing subscriber. Library code only emits events and spans.
 - Binary code initializes tracing once at startup in `main`. Use `tracing-subscriber` with the `fmt` layer and `EnvFilter`.
 - Tracing stays off by default. It turns on in debug builds, with the `-v` verbosity flag at debug level, or when `RUST_LOG` sets a filter through `EnvFilter::try_from_default_env()`.
-- Never emit ANSI styling from this app. The tracing subscriber uses `with_ansi(false)`. Clap is built without its `color` feature and with colored help disabled. ANSI sequences around sudo password prompts corrupt zsh prompt redraw.
-- When tracing is off, `main` prints one plain error line to stderr in the form `error: <message>` and exits 1. Users must not see tracing-format lines unless tracing is on.
+- Color decisions come from clap `ColorChoice` and anstream only. The global `--color` flag uses clap’s type. The anstream global choice is seeded from argv before parsing and set from the parsed flag after parsing. Our prints go through anstream macros, which strip styling for pipes and standard env switches. The tracing ansi boolean comes from `AutoStream::choice` for stderr. Do not hand-roll env parsing.
+- Our own styling stays minimal. Pretty errors use a red `ERROR:` prefix and a dark-gray message. Prompts and single-phrase outputs are plain. Status labels are dark gray, colon and values white, no bold. Every styled segment resets before its newline. The CRLF tracing writer stays regardless of styling, because raw-mode terminals during sudo relay drop the carriage return that ONLCR would have added.
+- Tracing writes to stderr, never stdout. Stdout carries only command results.
+- Span close events are enabled in the subscriber. Without them a successful `-v` run prints no tracers at all, because most instrumented functions only open spans and log nothing on success.
+- The tracing writer translates line endings to CRLF. While sudo relays through its pty, the terminal sits in raw mode with ONLCR off, so plain `\n` walks down the screen without returning to column 0 and corrupts the shell prompt. The CLI also waits for the sudo monitor to exit after the daemon socket accepts, before printing anything else.
+- `main` always prints one pretty error line to stderr and exits 1. When tracing is on, tracing lines print in addition, so `-v` shows both. Users must not see tracing-format lines unless tracing is on.
 - Before adding `tracing` or `tracing-subscriber` to a project, ask the user for approval. Follow `specs/rules/dependencies.md`.
 - Add `#[instrument]` only to entry points and major operations. Entry points are `main`, command handlers, and public functions called from outside the crate. Do not instrument every function.
 - Use named spans for long operations. Add stable fields to events instead of formatting values into the message. Example: `info!(user_id = %id, "login succeeded")`.
@@ -39,4 +43,4 @@
 - The binary-only layout means there is no library code yet. The tracing rule for library code applies when a library is split out. Until then, initialize tracing once in `main`, before the `__daemon` dispatch, so CLI and daemon logs share one setup.
 - Existing code breaks sections 2 and 3 in places. The known list lives in `specs/rules/architecture.md` section 7. New and touched code must follow this file. Decision: fix deviations area by area, inside the feature that touches the area. No dedicated cleanup feature runs first.
 
-> Last modified: Tue Dec 15 13:33:34 CET 2026
+> Last modified: Wed Dec 16 12:39:33 CET 2026
