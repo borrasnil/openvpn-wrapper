@@ -16,8 +16,6 @@ use tracing::{error, info, instrument, warn};
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// The difference between connect and start
-    /// is that start uses a random config.
     Auth,
     Connect {
         path: String,
@@ -25,7 +23,6 @@ enum Commands {
     Start,
     Stop,
     Status,
-    /// Stop the daemon.
     Kill,
     #[command(name = "__daemon", hide = true)]
     __Daemon {
@@ -53,10 +50,8 @@ impl Commands {
 #[derive(Debug, Parser)]
 #[command(name = "vpn", version, about = "A openvpn config file wrapper")]
 struct Cli {
-    /// Enable debug tracing.
     #[arg(short, long, global = true)]
     verbose: bool,
-    /// Set color output: auto, always, or never.
     #[arg(long, global = true, value_enum, default_value_t = clap::ColorChoice::Auto)]
     color: clap::ColorChoice,
     #[command(subcommand)]
