@@ -126,6 +126,8 @@ Recorded 2026-12-15 during implementation:
 - AC-1 not yet verified: entering a correct sudo password needs the user's real terminal. The spawn shape is unit tested, and the failure path proves sudo now runs attached to the terminal instead of detached with null stdio.
 - Superseded detach detail: the direct `setsid` step in Behavior item 3 failed with EPERM under sudo in real terminal use. `specs/features/004-daemon-detach/spec.md` replaces it with fork-before-setsid daemonize. The sudo prompt and CLI wait behaviour above stays.
 
+- Update 2026-12-17: supersedes the "`sudo` everywhere including OpenBSD" decision above, which stays as historical record. Reported failure: a doas-only OpenBSD machine (`/usr/bin/doas`, no `sudo`; `openvpn` present at `/usr/local/sbin/openvpn`) failed every command at start with `ERROR: io error: No such file or directory`. Cause: the hardcoded `sudo` spawn propagated a bare spawn ENOENT. Fix: elevation lookup prefers `doas` on OpenBSD and `sudo` elsewhere, falling back to the other when present; no elevation program returns `Error::ElevationNotFound`, a missing `openvpn` returns `Error::OpenVpnNotFound`, and config/socket dir creation failures return `Error::IoAt` naming the path. Manual verification on OpenBSD hardware is still pending.
+
 ## Definition of done
 
 - [x] Every open question is resolved.
@@ -133,4 +135,4 @@ Recorded 2026-12-15 during implementation:
 - [ ] Every acceptance criterion has a test or a recorded manual terminal check. AC-1 waits for one manual terminal run by the user.
 - [x] Quality gates pass. See `specs/rules/code.md`.
 
-> Last modified: Tue Dec 15 13:28:27 CET 2026
+> Last modified: Thu Dec 17 11:24:09 CET 2026

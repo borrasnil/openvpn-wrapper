@@ -7,7 +7,7 @@ use error::Error;
 use protocol::{Request, Response};
 use std::io::{BufRead, IsTerminal, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -115,7 +115,11 @@ impl App {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(&config_dir)?;
+            .create(&config_dir)
+            .map_err(|source| Error::IoAt {
+                path: config_dir.display().to_string(),
+                source,
+            })?;
 
         let dir: PathBuf = match dirs::runtime_dir() {
             Some(d) => d.join("openvpn-wrapper"),
@@ -126,7 +130,10 @@ impl App {
             .recursive(true)
             .mode(0o700)
             .create(&dir)
-            .map_err(|_| Error::SocketBuild)?;
+            .map_err(|source| Error::IoAt {
+                path: dir.display().to_string(),
+                source,
+            })?;
 
         Ok(App {
             config_dir,
@@ -135,19 +142,67 @@ impl App {
     }
 }
 
-/// Build the sudo command that starts the daemon.
+/// Elevation programs in preference order. OpenBSD ships doas in
+/// base and sudo is an optional port, so doas wins there. Elsewhere
+/// sudo is assumed and doas is only a fallback.
+#[cfg(target_os = "openbsd")]
+const ELEVATION_PROGRAMS: [&str; 2] = ["doas", "sudo"];
+#[cfg(not(target_os = "openbsd"))]
+const ELEVATION_PROGRAMS: [&str; 2] = ["sudo", "doas"];
+
+fn program_in_path(program: &str, path_var: Option<&std::ffi::OsStr>) -> bool {
+    let Some(path_var) = path_var else {
+        return false;
+    };
+    std::env::split_paths(path_var).any(|dir| {
+        let candidate = dir.join(program);
+        candidate.is_file()
+            && candidate
+                .metadata()
+                .is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+    })
+}
+
+fn elevation_program_with<'a>(
+    programs: &[&'a str],
+    mut available: impl FnMut(&str) -> bool,
+) -> Option<&'a str> {
+    programs.iter().copied().find(|program| available(program))
+}
+
+fn elevation_program() -> Option<&'static str> {
+    elevation_program_with(&ELEVATION_PROGRAMS, |program| {
+        program_in_path(program, std::env::var_os("PATH").as_deref())
+    })
+}
+
+/// Build the elevation command that starts the daemon.
 ///
-/// Stdio stays inherited so sudo can prompt for its password on the
-/// terminal. The daemon detaches itself after sudo execs it. See
-/// `daemon::daemonize`.
+/// Stdio stays inherited so the elevation program can prompt for its
+/// password on the terminal. The daemon detaches itself after the
+/// elevation program execs it. See `daemon::daemonize`.
 #[instrument]
-fn daemon_spawn_command(exe: &Path, sock: &Path, config_dir: &Path) -> std::process::Command {
-    let mut cmd = std::process::Command::new("sudo");
+fn daemon_spawn_command(
+    exe: &Path,
+    sock: &Path,
+    config_dir: &Path,
+) -> Result<std::process::Command, Error> {
+    let program = elevation_program().ok_or(Error::ElevationNotFound)?;
+    Ok(daemon_spawn_command_with(program, exe, sock, config_dir))
+}
+
+fn daemon_spawn_command_with(
+    program: &str,
+    exe: &Path,
+    sock: &Path,
+    config_dir: &Path,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
     cmd.arg(exe).arg("__daemon").arg(sock).arg(config_dir);
     cmd
 }
 
-/// If daemon is not running spawn it through sudo.
+/// If daemon is not running spawn it through an elevation program.
 #[instrument]
 async fn connect_or_spawn(sock: &PathBuf, config_dir: &PathBuf) -> Result<UnixStream, Error> {
     // Try connecting to the socket, if it exists
@@ -157,24 +212,25 @@ async fn connect_or_spawn(sock: &PathBuf, config_dir: &PathBuf) -> Result<UnixSt
         return Ok(s);
     }
 
-    info!(sock = %sock.display(), "spawning daemon via sudo");
     let exe = std::env::current_exe()?;
-    let mut child = daemon_spawn_command(&exe, sock, config_dir).spawn()?;
+    let mut command = daemon_spawn_command(&exe, sock, config_dir)?;
+    info!(sock = %sock.display(), program = %command.get_program().to_string_lossy(), "spawning daemon");
+    let mut child = command.spawn()?;
 
-    // Sudo may prompt for a password first. Keep polling the socket
-    // while the sudo child lives, up to 60 seconds for password typing.
+    // The elevation program may prompt for a password first. Keep polling the socket
+    // while its child lives, up to 60 seconds for password typing.
     // If the child exits before the socket accepts, fail at once.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         if let Ok(s) = UnixStream::connect(sock).await {
-            // Wait briefly for the sudo monitor to exit. It holds the
-            // terminal in raw relay mode while running the daemon
+            // Wait briefly for the elevation program to exit. It holds
+            // the terminal in raw relay mode while running the daemon
             // parent. Output printed during that window loses its
-            // carriage returns and garbles the shell prompt. The
-            // monitor exits right after the daemon parent does, which
-            // is what just became connectable.
-            let sudo_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-            while tokio::time::Instant::now() < sudo_deadline {
+            // carriage returns and garbles the shell prompt. It exits
+            // right after the daemon parent does, which is what just
+            // became connectable.
+            let spawn_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while tokio::time::Instant::now() < spawn_deadline {
                 match child.try_wait() {
                     Ok(Some(_)) => break,
                     Ok(None) => {
@@ -615,15 +671,21 @@ fn pid_alive(pid: u32) -> bool {
 }
 
 #[instrument]
-fn sudo_kill_command(pid: u32) -> std::process::Command {
-    let mut cmd = std::process::Command::new("sudo");
+fn elevation_kill_command_with(program: &str, pid: u32) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
     cmd.arg("kill").arg("-TERM").arg(pid.to_string());
     cmd
 }
 
 #[instrument]
-async fn sudo_kill(pid: u32) -> Result<(), Error> {
-    let status = sudo_kill_command(pid).spawn()?.wait()?;
+fn elevation_kill_command(pid: u32) -> Result<std::process::Command, Error> {
+    let program = elevation_program().ok_or(Error::ElevationNotFound)?;
+    Ok(elevation_kill_command_with(program, pid))
+}
+
+#[instrument]
+async fn elevation_kill(pid: u32) -> Result<(), Error> {
+    let status = elevation_kill_command(pid)?.spawn()?.wait()?;
     if !status.success() {
         return Err(Error::DaemonStopFailed);
     }
@@ -642,7 +704,7 @@ async fn kill_with_client(client: &mut Client, sock: &Path) -> Result<String, Er
         Ok(()) => Ok("daemon stopped.".to_string()),
         Err(Error::Daemon(message)) => match read_pidfile(sock) {
             Some(pid) => {
-                sudo_kill(pid).await?;
+                elevation_kill(pid).await?;
                 Ok("daemon stopped.".to_string())
             }
             None => Err(Error::Daemon(message)),
@@ -743,17 +805,19 @@ fn main() {
 mod tests {
     use super::*;
 
-    // 003 spawn shape: sudo runs the daemon binary on the terminal with
-    // socket and config dir arguments. Stdio inheritance is the std
-    // default, so sudo can prompt. Detach happens in the daemon itself.
+    // 003 spawn shape: the elevation program runs the daemon binary on
+    // the terminal with socket and config dir arguments. Stdio
+    // inheritance is the std default, so it can prompt. Detach happens
+    // in the daemon itself.
     #[test]
-    fn daemon_spawn_command_uses_sudo_with_daemon_args() {
-        let cmd = daemon_spawn_command(
+    fn daemon_spawn_command_uses_elevation_with_daemon_args() {
+        let cmd = daemon_spawn_command_with(
+            "doas",
             Path::new("/usr/local/bin/vpn"),
             Path::new("/tmp/openvpn-wrapper-501/vpn.sock"),
             Path::new("/tmp/openvpn-wrapper-501/configs"),
         );
-        assert_eq!(cmd.get_program(), "sudo");
+        assert_eq!(cmd.get_program(), "doas");
         let args: Vec<String> = cmd
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -1121,16 +1185,48 @@ mod tests {
         assert_eq!(out, "daemon is not running.");
     }
 
-    // 006 AC-4 command shape. The sudo prompt itself is manual.
+    // 006 AC-4 command shape. The elevation prompt itself is manual.
     #[test]
-    fn sudo_kill_command_shape() {
-        let cmd = sudo_kill_command(4242);
-        assert_eq!(cmd.get_program(), "sudo");
+    fn elevation_kill_command_shape() {
+        let cmd = elevation_kill_command_with("doas", 4242);
+        assert_eq!(cmd.get_program(), "doas");
         let args: Vec<String> = cmd
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, ["kill", "-TERM", "4242"]);
+    }
+
+    #[test]
+    fn elevation_program_prefers_first_available() {
+        assert_eq!(
+            elevation_program_with(&["doas", "sudo"], |program| program == "sudo"),
+            Some("sudo")
+        );
+        assert_eq!(
+            elevation_program_with(&["doas", "sudo"], |_| true),
+            Some("doas")
+        );
+        assert_eq!(elevation_program_with(&["sudo", "doas"], |_| false), None);
+    }
+
+    #[test]
+    fn program_in_path_finds_executable_only() {
+        let dir = std::env::temp_dir().join(format!("vpn-path-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create path test dir");
+        let tool = dir.join("mytool");
+        std::fs::write(&tool, "x").expect("write tool");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod tool");
+        let path_var = std::env::join_paths([&dir]).expect("join path");
+        assert!(program_in_path("mytool", Some(path_var.as_os_str())));
+        assert!(!program_in_path("missing", Some(path_var.as_os_str())));
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod tool");
+        assert!(!program_in_path("mytool", Some(path_var.as_os_str())));
+        assert!(!program_in_path("mytool", None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -7,7 +7,7 @@ This file is the map of the project. Read it first for any code task. Then read 
 ### 1. Process model
 
 - One binary, two processes. The CLI is short-lived. The daemon is detached and survives CLI exit.
-- The CLI starts the daemon by re-running the same binary with the hidden `__daemon` subcommand, through sudo with stdio inherited, passing the socket path and config dir as arguments. Only the daemon runs elevated. In the daemon process, before any runtime starts, it forks. The parent waits for the socket then exits. The child calls `setsid`, redirects stdio to `/dev/null`, and serves. See `connect_or_spawn` in `src/main.rs` and `daemon::daemonize` in `src/daemon.rs`.
+- The CLI starts the daemon by re-running the same binary with the hidden `__daemon` subcommand, through an elevation program (doas preferred on OpenBSD, sudo elsewhere, each falling back to the other) with stdio inherited, passing the socket path and config dir as arguments. Only the daemon runs elevated. In the daemon process, before any runtime starts, it forks. The parent waits for the socket then exits. The child calls `setsid`, redirects stdio to `/dev/null`, and serves. See `connect_or_spawn` in `src/main.rs` and `daemon::daemonize` in `src/daemon.rs`.
 - The fork child gets a new session with `setsid`. Its stdin, stdout, and stderr are redirected to `/dev/null`.
 - The daemon owns credentials and the OpenVPN child process. The CLI only sends requests and prints responses.
 - `stop` kills the OpenVPN child. The daemon stays alive and waits for the next `start` or `connect`.
@@ -40,12 +40,12 @@ No other modules exist yet. Add a module only when a feature spec needs it, and 
 - Socket file mode is `0o666` inside the user-owned `0o700` socket dir, so the normal-user CLI can connect to a socket bound by the elevated daemon. The daemon writes its pid to the socket path with the `pid` extension and removes socket and pidfile on signal cleanup.
 - Encoding and framing: serde JSON, newline-delimited. One JSON object per line, request then response, on a persistent connection.
 - Platforms: OpenBSD, Linux, and macOS. No Windows. Platform-specific code is acceptable where systems differ, for example runtime dir paths.
-- OpenVPN binary: PATH lookup. Elevated privileges are required. The CLI runs as the normal user and spawns the daemon through sudo, so only the daemon runs elevated. Socket dir paths and permissions must let the normal-user CLI connect to a socket bound by the elevated daemon.
+- OpenVPN binary: PATH lookup. Elevated privileges are required. The CLI runs as the normal user and spawns the daemon through an elevation program, so only the daemon runs elevated. Socket dir paths and permissions must let the normal-user CLI connect to a socket bound by the elevated daemon.
 - Config selection: `connect` takes the path the user passes. `start` picks a random `.ovpn` file from the config dir and creates that dir if it is missing.
 - Config dir: XDG-style on every platform. `$XDG_CONFIG_HOME/openvpn-wrapper` when `XDG_CONFIG_HOME` is absolute, otherwise `$HOME/.config/openvpn-wrapper`. Do not use `dirs::config_dir()` here. On macOS it returns the Library Application Support path, which users do not expect. The CLI resolves the path, migrates the legacy macOS folder by rename when the new folder is missing, creates it as the CLI user with mode `0o700` on startup, and passes it to the daemon at spawn. The daemon lists `.ovpn` files there for `start`. Generated fallback up/down scripts live in `<config_dir>/scripts/`.
 - Socket dir: `dirs::runtime_dir()` when available. Fallback is a per-user path under `/tmp` built with the uid. The socket file is named `vpn.sock`.
 - Socket dir creation uses mode `0o700`.
-- Spawn wait: after spawning, the CLI retries the socket connect every 50 ms while the sudo child lives, up to a 60 second cap for password typing. If the child exits before the socket accepts, or the cap passes, it returns `Error::DaemonSpawnFailed` at once.
+- Spawn wait: after spawning, the CLI retries the socket connect every 50 ms while the elevation child lives, up to a 60 second cap for password typing. If the child exits before the socket accepts, or the cap passes, it returns `Error::DaemonSpawnFailed` at once. If no elevation program is on PATH it returns `Error::ElevationNotFound` before spawning; a missing `openvpn` binary likewise returns `Error::OpenVpnNotFound` from the daemon, instead of a bare io error.
 
 ### 5. CLI with clap
 
@@ -71,7 +71,7 @@ Current code does not meet every rule in `specs/rules/code.md`. Fix deviations i
 
 - The dispatch match in `src/main.rs` still has an `unreachable!()` arm for `__daemon`, which the early-return branch already handled.
 - Binary-level CLI integration tests are missing. On macOS the CLI socket path is a fixed per-user `/tmp` path, so a test daemon would collide with a real user daemon. Client logic is covered by in-process socket pair tests instead.
-- First run prompts for the sudo password on the terminal by design. OpenBSD is assumed to provide `sudo`. A `doas`-only OpenBSD setup is untested.
+- First run prompts for the elevation password on the terminal by design. Elevation lookup prefers `doas` on OpenBSD and `sudo` elsewhere, falling back to the other. A doas-only OpenBSD setup (no sudo installed) failed every command at spawn with a bare io ENOENT on 2026-12-17; the fallback is not yet manually verified on OpenBSD hardware.
 - Direct manual `__daemon` runs detach fully, so Ctrl-C no longer stops them and logs after detach go to `/dev/null`. Stop them with SIGTERM to the pid in the pidfile.
 - A running daemon keeps the binary it was started with. The CLI reuses any daemon answering the socket, so restart the daemon after upgrading the binary or fixes in the daemon will not take effect. `vpn kill` handles pre-Kill daemons through the pidfile sudo fallback from 006.
 - `.gitignore` lists `openvpn.auth`. The wrapper auth file is named `vpn.auth` beside the socket at runtime, outside the repo. The ignore entry is stale.
@@ -82,4 +82,4 @@ Current code does not meet every rule in `specs/rules/code.md`. Fix deviations i
 - Update this file in the same feature when modules, commands, or ownership change. One line per module is enough.
 - Remove lines for code that no longer exists. A stale map costs more tokens than no map.
 
-> Last modified: Wed Dec 16 11:05:19 CET 2026
+> Last modified: Thu Dec 17 11:24:09 CET 2026

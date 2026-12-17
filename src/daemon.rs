@@ -173,7 +173,14 @@ impl State {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Error::OpenVpnNotFound
+                } else {
+                    Error::Io(e)
+                }
+            })?;
 
         if let Some(stdout) = child.stdout.take() {
             spawn_capture(stdout, Arc::clone(&self.child_output));
@@ -705,6 +712,22 @@ mod tests {
         )
         .await;
         assert!(matches!(resp, Response::Err(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn connect_missing_openvpn_names_program() {
+        let dir = test_dir("missing-openvpn");
+        let bin = dir.join("no-such-openvpn");
+        let mut state = state_with_creds(dir.clone(), &bin);
+        let config = dir.join("a.ovpn");
+        std::fs::write(&config, "fake").expect("write config");
+
+        let resp = handle_request(&mut state, Request::Connect { path: config }).await;
+        assert!(
+            matches!(&resp, Response::Err(m) if m.contains("'openvpn' not found on PATH")),
+            "connect: {resp:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -17,6 +17,14 @@ pub enum Error {
     #[error("failed to start daemon")]
     DaemonSpawnFailed,
 
+    #[error(
+        "no elevation program found: install sudo, or on OpenBSD configure doas in /etc/doas.conf"
+    )]
+    ElevationNotFound,
+
+    #[error("'openvpn' not found on PATH; install OpenVPN")]
+    OpenVpnNotFound,
+
     #[error("authentication required; run 'vpn auth' first")]
     NeedAuth,
 
@@ -37,6 +45,13 @@ pub enum Error {
 
     #[error("failed to stop daemon")]
     DaemonStopFailed,
+
+    #[error("io error at '{path}': {source}")]
+    IoAt {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
 
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
